@@ -15,9 +15,38 @@ env:
 jobs:
 
   build:
-    name: Pull
+    name: Build and Push
     runs-on: ubuntu-latest
     steps:
+    - name: Check Aliyun registry connection
+      run: |
+        if [ -z "$ALIYUN_REGISTRY" ] || [ -z "$ALIYUN_NAME_SPACE" ] || [ -z "$ALIYUN_REGISTRY_USER" ] || [ -z "$ALIYUN_REGISTRY_PASSWORD" ]; then
+          echo "阿里云仓库配置不完整，请检查 ALIYUN_REGISTRY / ALIYUN_NAME_SPACE / ALIYUN_REGISTRY_USER / ALIYUN_REGISTRY_PASSWORD"
+          exit 1
+        fi
+
+        registry="${ALIYUN_REGISTRY#https://}"
+        registry="${registry#http://}"
+        registry="${registry%%/*}"
+
+        echo "检查仓库地址是否可达: $registry"
+        http_code=$(curl -sS -o /dev/null -w "%{http_code}" --connect-timeout 15 --max-time 30 "https://${registry}/v2/") || {
+          echo "无法连接阿里云镜像仓库: $registry"
+          exit 1
+        }
+        echo "仓库接口返回 HTTP $http_code"
+        if [ "$http_code" != "200" ] && [ "$http_code" != "401" ]; then
+          echo "阿里云镜像仓库响应异常: HTTP $http_code"
+          exit 1
+        fi
+
+        echo "检查登录是否成功"
+        if ! docker login -u "$ALIYUN_REGISTRY_USER" -p "$ALIYUN_REGISTRY_PASSWORD" "$registry"; then
+          echo "阿里云镜像仓库登录失败"
+          exit 1
+        fi
+        echo "阿里云镜像仓库连接正常"
+
     - name: Before freeing up disk space
       run: |
         echo "Before freeing up disk space"
@@ -57,7 +86,7 @@ jobs:
 
     - name: Build and push image Aliyun
       run: |
-        docker login -u $ALIYUN_REGISTRY_USER -p $ALIYUN_REGISTRY_PASSWORD $ALIYUN_REGISTRY
+        docker login -u "$ALIYUN_REGISTRY_USER" -p "$ALIYUN_REGISTRY_PASSWORD" "$ALIYUN_REGISTRY"
         # 数据预处理,判断镜像是否重名
         declare -A duplicate_images
         declare -A temp_map
@@ -67,7 +96,7 @@ jobs:
             if echo "$line" | grep -q '^\s*#'; then
                 continue
             fi
-            
+
             # 获取镜像的完整名称，例如kasmweb/nginx:1.25.3（命名空间/镜像名:版本号）
             image=$(echo "$line" | awk '{print $NF}')
             # 将@sha256:等字符删除
@@ -84,7 +113,7 @@ jobs:
             # 获取镜像名例如nginx
             image_name=$(echo "$image_name_tag" | awk -F':' '{print $1}')
             echo "image_name: $image_name"
-            
+
             # 如果镜像存在于数组中，则添加temp_map
             if [[ -n "${temp_map[$image_name]}" ]]; then
                  # 如果temp_map已经存在镜像名，判断是不是同一命名空间
@@ -95,19 +124,18 @@ jobs:
             else
                 # 存镜像的命名空间
                 temp_map[$image_name]=$name_space
-            fi       
+            fi
         done < images.txt
-        
-        
+
+        # 按 images.txt 生成上传名称，构建 Dockerfile 后一次性推送
+        tags=()
         while IFS= read -r line || [ -n "$line" ]; do
             # 忽略空行与注释
             [[ -z "$line" ]] && continue
             if echo "$line" | grep -q '^\s*#'; then
                 continue
             fi
-        
-            echo "docker pull $line"
-            docker pull $line
+
             platform=$(echo "$line" | awk -F'--platform[ =]' '{if (NF>1) print $2}' | awk '{print $1}')
             echo "platform is $platform"
             # 如果存在架构信息 将架构信息拼到镜像名称前面
@@ -126,7 +154,7 @@ jobs:
             name_space=$(echo "$image" | awk -F'/' '{if (NF==3) print $2; else if (NF==2) print $1; else print ""}')
             # 获取镜像名例  例如nginx
             image_name=$(echo "$image_name_tag" | awk -F':' '{print $1}')
-        
+
             name_space_prefix=""
             # 如果镜像名重名
             if [[ -n "${duplicate_images[$image_name]}" ]]; then
@@ -135,23 +163,18 @@ jobs:
                   name_space_prefix="${name_space}_"
                fi
             fi
-            
+
             # 将@sha256:等字符删除
             image_name_tag="${image_name_tag%%@*}"
             new_image="$ALIYUN_REGISTRY/$ALIYUN_NAME_SPACE/$platform_prefix$name_space_prefix$image_name_tag"
-            echo "docker tag $image $new_image"
-            docker tag $image $new_image
-            echo "docker push $new_image"
-            docker push $new_image
-            echo "开始清理磁盘空间"
-            echo "=============================================================================="
-            df -hT
-            echo "=============================================================================="
-            docker rmi $image
-            docker rmi $new_image
-            echo "磁盘空间清理完毕"
-            echo "=============================================================================="
-            df -hT
-            echo "=============================================================================="     
-            
+            echo "upload name: $new_image"
+            tags+=(-t "$new_image")
         done < images.txt
+
+        if [ ${#tags[@]} -eq 0 ]; then
+            echo "images.txt 中没有可上传的镜像名"
+            exit 1
+        fi
+
+        echo "docker buildx build --push ${tags[*]} ."
+        docker buildx build --push "${tags[@]}" .
