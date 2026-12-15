@@ -79,7 +79,8 @@ jobs:
     # Buildx 启动时会把这块小盘写满。
     - name: Restart docker
       run: |
-        sudo systemctl stop docker
+        sudo systemctl stop docker.socket || true
+        sudo systemctl stop docker || true
         sudo systemctl stop containerd || true
         sudo mkdir -p /var/lib/docker/containerd
         if [ -d /var/lib/containerd ] && [ ! -L /var/lib/containerd ]; then
@@ -88,7 +89,7 @@ jobs:
         sudo ln -sfn /var/lib/docker/containerd /var/lib/containerd
         sudo systemctl start docker
         echo "磁盘挂载"
-        df -hT / /var/lib/docker /var/lib/containerd
+        sudo df -hT / /var/lib/docker /var/lib/containerd
 
     - name: Free up disk space complete
       run: |
