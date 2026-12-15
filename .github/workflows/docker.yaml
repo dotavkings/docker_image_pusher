@@ -18,6 +18,14 @@ jobs:
     name: Build and Push
     runs-on: ubuntu-latest
     steps:
+    - name: Clear cache
+      run: |
+        echo "清空 Docker 镜像、构建缓存和卷"
+        docker system prune -af --volumes
+        docker builder prune -af
+        echo "缓存已清空"
+        df -hT
+
     - name: Check Aliyun registry connection
       run: |
         if [ -z "$ALIYUN_REGISTRY" ] || [ -z "$ALIYUN_NAME_SPACE" ] || [ -z "$ALIYUN_REGISTRY_USER" ] || [ -z "$ALIYUN_REGISTRY_PASSWORD" ]; then
@@ -59,17 +67,28 @@ jobs:
       uses: easimon/maximize-build-space@master
       with:
 
-        root-reserve-mb: 2048
+        root-reserve-mb: 4096
         swap-size-mb: 128
         remove-dotnet: 'true'
         remove-haskell: 'true'
-        # 如果空间还是不够用，可以把以下开启，清理出更多空间
-        # remove-android: 'true'
-        # remove-codeql: 'true'
+        remove-android: 'true'
+        remove-codeql: 'true'
         build-mount-path: '/var/lib/docker/'
 
+    # 扩容只挂在 /var/lib/docker。当前 Runner 的镜像写在 /var/lib/containerd，
+    # Buildx 启动时会把这块小盘写满。
     - name: Restart docker
-      run: sudo service docker restart
+      run: |
+        sudo systemctl stop docker
+        sudo systemctl stop containerd || true
+        sudo mkdir -p /var/lib/docker/containerd
+        if [ -d /var/lib/containerd ] && [ ! -L /var/lib/containerd ]; then
+          sudo rm -rf /var/lib/containerd
+        fi
+        sudo ln -sfn /var/lib/docker/containerd /var/lib/containerd
+        sudo systemctl start docker
+        echo "磁盘挂载"
+        df -hT / /var/lib/docker /var/lib/containerd
 
     - name: Free up disk space complete
       run: |
@@ -178,8 +197,9 @@ jobs:
 
         # 阿里云控制台只解析 Docker Schema 2 单架构清单。
         # Buildx 默认推 OCI 清单，并可能附带 provenance，列表页会没有镜像 ID、大小和层信息。
-        echo "docker buildx build --platform linux/amd64 --provenance=false --sbom=false --output type=registry,oci-mediatypes=false ${tags[*]} ."
+        echo "docker buildx build --no-cache --platform linux/amd64 --provenance=false --sbom=false --output type=registry,oci-mediatypes=false ${tags[*]} ."
         docker buildx build \
+          --no-cache \
           --platform linux/amd64 \
           --provenance=false \
           --sbom=false \
