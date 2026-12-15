@@ -176,5 +176,6 @@ jobs:
             exit 1
         fi
 
-        echo "docker buildx build --push ${tags[*]} ."
-        docker buildx build --push "${tags[@]}" .
+        # 阿里云仓库不接受 Buildx 默认附带的 provenance/SBOM 清单（application/vnd.oci.empty.v1+json）
+        echo "docker buildx build --provenance=false --sbom=false --push ${tags[*]} ."
+        docker buildx build --provenance=false --sbom=false --push "${tags[@]}" .
