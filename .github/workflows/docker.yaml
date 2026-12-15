@@ -176,6 +176,13 @@ jobs:
             exit 1
         fi
 
-        # 阿里云仓库不接受 Buildx 默认附带的 provenance/SBOM 清单（application/vnd.oci.empty.v1+json）
-        echo "docker buildx build --provenance=false --sbom=false --push ${tags[*]} ."
-        docker buildx build --provenance=false --sbom=false --push "${tags[@]}" .
+        # 阿里云控制台只解析 Docker Schema 2 单架构清单。
+        # Buildx 默认推 OCI 清单，并可能附带 provenance，列表页会没有镜像 ID、大小和层信息。
+        echo "docker buildx build --platform linux/amd64 --provenance=false --sbom=false --output type=registry,oci-mediatypes=false ${tags[*]} ."
+        docker buildx build \
+          --platform linux/amd64 \
+          --provenance=false \
+          --sbom=false \
+          --output type=registry,oci-mediatypes=false \
+          "${tags[@]}" \
+          .
